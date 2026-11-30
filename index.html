@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>圖片壓縮到指定大小</title>
+<style>
+  :root { --bg: #fafaf7; --fg: #1d2433; --muted: #5b6475; --line: #d6d9e0; --accent: #2f6f5e; }
+  @media (prefers-color-scheme: dark) {
+    :root { color-scheme: dark; --bg: #161a22; --fg: #e6e8ee; --muted: #9aa3b5; --line: #2e3542; --accent: #6fc2a8; }
+  }
+  body { margin: 0; padding: 2rem 1rem; background: var(--bg); color: var(--fg);
+         font-family: "Noto Sans TC", system-ui, sans-serif; line-height: 1.6; }
+  main { max-width: 640px; margin: 0 auto; }
+  label { display: block; margin: 1rem 0 .3rem; color: var(--muted); }
+  input[type=number] { width: 8rem; padding: .4rem; border: 1px solid var(--line);
+                       background: transparent; color: var(--fg); border-radius: 4px; }
+  button { margin-top: 1rem; padding: .5rem 1.2rem; border: 0; border-radius: 4px;
+           background: var(--accent); color: var(--bg); font-size: 1rem; cursor: pointer; }
+  #result img { max-width: 100%; margin-top: 1rem; border: 1px solid var(--line); }
+  #info { margin-top: 1rem; color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <h1>圖片壓縮到指定大小</h1>
+  <label for="file">選擇圖片</label>
+  <input type="file" id="file" accept="image/*">
+  <label for="kb">目標大小（KB）</label>
+  <input type="number" id="kb" value="200" min="5">
+  <br>
+  <button id="run">開始壓縮</button>
+  <div id="info"></div>
+  <div id="result"></div>
+</main>
+
+<script>
+/**
+ * 將圖片同比例壓縮到 targetKB 以內（純前端，無需伺服器）
+ * @param {File|Blob} file   原始圖片
+ * @param {number} targetKB  目標大小 KB
+ * @param {object} opts      { type: 'image/jpeg' | 'image/webp', minQuality, maxQuality }
+ * @returns {Promise<{blob: Blob, width: number, height: number}>}
+ */
+async function compressToSize(file, targetKB, opts = {}) {
+  const { type = 'image/jpeg', minQuality = 0.3, maxQuality = 0.95 } = opts;
+  const target = targetKB * 1024;
+
+  // createImageBitmap 會依 EXIF 自動轉正（現代瀏覽器）
+  const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d');
+
+  const toBlob = (q) => new Promise(res => canvas.toBlob(res, type, q));
+
+  const draw = (w, h) => {
+    canvas.width = w;
+    canvas.height = h;
+    if (type === 'image/jpeg') {          // JPEG 無透明，先鋪白底
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(0, 0, w, h);
+    }
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(bitmap, 0, 0, w, h);    // 每次都從原圖畫，避免越縮越糊
+  };
+
+  // 在目前尺寸下二分搜尋符合大小的最高品質
+  const bestUnderTarget = async () => {
+    let lo = minQuality, hi = maxQuality, best = null;
+    for (let i = 0; i < 7; i++) {
+      const mid = (lo + hi) / 2;
+      const blob = await toBlob(mid);
+      if (blob.size <= target) { best = blob; lo = mid; } else { hi = mid; }
+    }
+    if (!best) {
+      const blob = await toBlob(minQuality);
+      if (blob.size <= target) best = blob;
+    }
+    return best;
+  };
+
+  let scale = 1;
+  while (true) {
+    const w = Math.max(1, Math.round(bitmap.width * scale));
+    const h = Math.max(1, Math.round(bitmap.height * scale));
+    if (Math.min(w, h) < 16) throw new Error('目標大小太小，無法達成');
+    draw(w, h);
+
+    const best = await bestUnderTarget();
+    if (best) return { blob: best, width: w, height: h };
+
+    // 最低品質仍太大 → 依面積比例同比例縮小寬高
+    const sizeNow = (await toBlob(minQuality)).size;
+    scale *= Math.min(Math.sqrt(target / sizeNow) * 0.95, 0.9);
+  }
+}
+
+// ===== 以下為示範介面 =====
+document.getElementById('run').addEventListener('click', async () => {
+  const file = document.getElementById('file').files[0];
+  const kb = Number(document.getElementById('kb').value);
+  const info = document.getElementById('info');
+  const result = document.getElementById('result');
+  if (!file) { info.textContent = '請先選擇一張圖片。'; return; }
+
+  info.textContent = '壓縮中…';
+  result.innerHTML = '';
+  try {
+    const { blob, width, height } = await compressToSize(file, kb);
+    const url = URL.createObjectURL(blob);
+    info.textContent = `原始 ${(file.size / 1024).toFixed(1)} KB → ${(blob.size / 1024).toFixed(1)} KB，尺寸 ${width}×${height}`;
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = file.name.replace(/\.\w+$/, '') + '_compressed.jpg';
+    a.textContent = '下載壓縮後圖片';
+    const img = document.createElement('img');
+    img.src = url;
+    result.append(a, img);
+  } catch (e) {
+    info.textContent = '壓縮失敗：' + e.message;
+  }
+});
+</script>
+</body>
+</html>
